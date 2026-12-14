@@ -7,7 +7,7 @@
   "dependencies": {
     "@ministryofjustice/frontend": "5.1.0",
     "accessible-autocomplete": "2.0.4",
-    "amazon-quicksight-embedding-sdk": "2.11.0",
+    "amazon-quicksight-embedding-sdk": "2.13.0",
     "core-js": "3.26.1",
     "govuk-frontend": "5.9.0",
     "html5shiv": "3.7.3",
