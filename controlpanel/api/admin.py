@@ -1,9 +1,12 @@
 # Standard library
 import csv
+from io import StringIO
 
 # Third-party
 from django.conf import settings
 from django.contrib import admin, messages
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.translation import ngettext
@@ -82,6 +85,7 @@ class AppAdmin(admin.ModelAdmin):
         "slug",
     )
     readonly_fields = ("admin_emails",)
+    actions = ("rotate_app_secrets",)
 
     def get_queryset(self, request):
         return super().get_queryset(request).prefetch_related("userapps__user")
@@ -91,6 +95,37 @@ class AppAdmin(admin.ModelAdmin):
         return ", ".join(
             user_app.user.justice_email for user_app in obj.userapps.all() if user_app.is_admin
         )
+
+    @admin.action(description="Rotate selected apps' Auth0 secrets")
+    def rotate_app_secrets(self, request, queryset):
+        names = queryset.values_list("name", flat=True)
+        stdout, stderr = StringIO(), StringIO()
+        command_failed = False
+        try:
+            call_command(
+                "rotate_app_secrets",
+                username=request.user.username,
+                apps=",".join(names),
+                stdout=stdout,
+                stderr=stderr,
+                no_color=True,
+            )
+        except CommandError as error:
+            command_failed = True
+            self.message_user(request, str(error), messages.ERROR)
+
+        for line in stdout.getvalue().splitlines():
+            self.message_user(request, line, messages.SUCCESS)
+        for line in stderr.getvalue().splitlines():
+            self.message_user(request, line, messages.ERROR)
+        if stdout.getvalue():
+            self.message_user(
+                request,
+                "GitHub secrets were updated, but apps must be deployed to use the new secrets.",
+                messages.WARNING,
+            )
+        elif not stderr.getvalue() and not command_failed:
+            self.message_user(request, "No configured client secrets were found.", messages.WARNING)
 
 
 class S3Admin(admin.ModelAdmin):
