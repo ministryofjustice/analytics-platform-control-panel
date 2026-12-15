@@ -26,6 +26,17 @@ class Command(BaseCommand):
         if not token:
             raise CommandError("No GitHub token found for this user.")
 
+        apps, client_ids, client_counts = self._select_apps(options["apps"], options["client_ids"])
+        failures, failed_client_ids = self._process_apps(
+            apps, client_ids, client_counts, token, ExtendedAuth0()
+        )
+        if failures:
+            raise CommandError(
+                f"{failures} environment(s) require manual intervention. "
+                f"Failed client IDs: {','.join(sorted(failed_client_ids))}"
+            )
+
+    def _select_apps(self, app_names, selected_client_ids):
         apps = App.objects.all()
         client_counts = Counter(
             info["client_id"]
@@ -33,8 +44,8 @@ class Command(BaseCommand):
             for info in app.auth_settings.values()
             if info.get("client_id")
         )
-        if options["apps"] is not None:
-            names = [name.strip() for name in options["apps"].split(",")]
+        if app_names is not None:
+            names = [name.strip() for name in app_names.split(",")]
             if not all(names):
                 raise CommandError("--apps must contain comma-separated app names.")
             apps = apps.filter(name__in=names)
@@ -43,8 +54,8 @@ class Command(BaseCommand):
                 raise CommandError(f"Apps not found: {', '.join(sorted(missing))}")
 
         client_ids = None
-        if options["client_ids"] is not None:
-            ids = [client_id.strip() for client_id in options["client_ids"].split(",")]
+        if selected_client_ids is not None:
+            ids = [client_id.strip() for client_id in selected_client_ids.split(",")]
             if not all(ids):
                 raise CommandError("--client-ids must contain comma-separated client IDs.")
             client_ids = set(ids)
@@ -59,8 +70,9 @@ class Command(BaseCommand):
                 raise CommandError(
                     f"Client IDs not found in selected apps: {', '.join(sorted(missing))}"
                 )
+        return apps, client_ids, client_counts
 
-        auth0 = ExtendedAuth0()
+    def _process_apps(self, apps, client_ids, client_counts, token, auth0):
         failures = 0
         failed_client_ids = set()
         for app in apps:
@@ -81,11 +93,7 @@ class Command(BaseCommand):
                 else:
                     self.stdout.write(f"Rotated and updated {target}.")
 
-        if failures:
-            raise CommandError(
-                f"{failures} environment(s) require manual intervention. "
-                f"Failed client IDs: {','.join(sorted(failed_client_ids))}"
-            )
+        return failures, failed_client_ids
 
     def _rotate_client(self, app, env_name, client_id, token, auth0):
         # Catch failures at each external boundary so one client cannot stop the batch.
