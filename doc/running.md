@@ -447,3 +447,27 @@ Current checks are:-
 To override the above for whatever reason (maybe you don't have a ticket number and because you are working on hotfix) you can use the following command.
 
 `PRE_COMMIT_ALLOW_NO_CONFIG=1 git push ...`
+
+### Rotating app login secrets
+
+Run the management command in the deployed Control Panel pod with your Control Panel
+username. It uses that user's GitHub token and processes every app unless app names
+are specified:
+
+```sh
+python manage.py rotate_app_secrets --username YOUR_USERNAME --apps "App one,App two"
+```
+
+Omit `--apps` to process all apps. The user must have access to each GitHub repository
+and permission to update its environment secrets. The command checks access before
+rotation, but that cannot guarantee the subsequent write will succeed. It reports
+failures requiring manual intervention and skips clients shared by multiple app
+environments. If a GitHub update fails after rotation, fix access and rerun the command
+with the failed client IDs to avoid rotating other clients again:
+
+```sh
+python manage.py rotate_app_secrets --username YOUR_USERNAME --client-ids "CLIENT_ID_1,CLIENT_ID_2"
+```
+
+When combined with `--apps`, client IDs must belong to the selected apps. Shared clients
+still require manual handling. Coordinate any deployment needed to apply updated secrets.
