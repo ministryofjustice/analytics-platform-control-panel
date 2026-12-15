@@ -70,73 +70,60 @@ class Command(BaseCommand):
                     continue
                 target = f"{app.name} [{env_name}, client {client_id}]"
                 if client_counts[client_id] > 1:
-                    self.stderr.write(
-                        f"MANUAL INTERVENTION: {target}: Auth0 client is shared; not rotated."
-                    )
+                    failure = "Auth0 client is shared; not rotated."
+                else:
+                    failure = self._rotate_client(app, env_name, client_id, token, auth0)
+
+                if failure:
+                    self.stderr.write(f"MANUAL INTERVENTION: {target}: {failure}")
                     failures += 1
                     failed_client_ids.add(client_id)
-                    continue
-
-                try:
-                    org, repo = extract_repo_info_from_url(app.repo_url)
-                    github = GithubAPI(token, github_org=org)
-                    public_key = github.get_repo_env_public_key(repo, env_name)
-                except Exception as error:
-                    self.stderr.write(
-                        f"MANUAL INTERVENTION: {target}: GitHub access check failed "
-                        f"({type(error).__name__}: {error}); not rotated."
-                    )
-                    failures += 1
-                    failed_client_ids.add(client_id)
-                    continue
-
-                try:
-                    client = auth0.clients.rotate_secret(id=client_id)
-                except Exception as error:
-                    self.stderr.write(
-                        f"MANUAL INTERVENTION: {target}: Auth0 rotation failed "
-                        f"({type(error).__name__}: {error}); outcome may be unknown. "
-                        "Check the client and synchronize its GitHub secret."
-                    )
-                    failures += 1
-                    failed_client_ids.add(client_id)
-                    continue
-
-                if not client.client_secret:
-                    self.stderr.write(
-                        f"MANUAL INTERVENTION: {target}: Auth0 rotated but returned no secret. "
-                        "Rotate the client again and synchronize its GitHub secret."
-                    )
-                    failures += 1
-                    failed_client_ids.add(client_id)
-                    continue
-
-                try:
-                    github.create_or_update_repo_env_secret(
-                        repo,
-                        env_name,
-                        AppManager.AUTH0_CLIENT_SECRET,
-                        client.client_secret,
-                        public_key=public_key,
-                    )
-                except Exception as error:
-                    status = getattr(getattr(error, "response", None), "status_code", None)
-                    detail = (
-                        f"{type(error).__name__}, HTTP {status}" if status else type(error).__name__
-                    )
-                    self.stderr.write(
-                        f"MANUAL INTERVENTION: {target}: Auth0 rotated, but GitHub update "
-                        f"failed ({detail}). Fix access and rerun for this client "
-                        "to rotate and synchronize its secret."
-                    )
-                    failures += 1
-                    failed_client_ids.add(client_id)
-                    continue
-
-                self.stdout.write(f"Rotated and updated {target}.")
+                else:
+                    self.stdout.write(f"Rotated and updated {target}.")
 
         if failures:
             raise CommandError(
                 f"{failures} environment(s) require manual intervention. "
                 f"Failed client IDs: {','.join(sorted(failed_client_ids))}"
             )
+
+    def _rotate_client(self, app, env_name, client_id, token, auth0):
+        # Catch failures at each external boundary so one client cannot stop the batch.
+        try:
+            org, repo = extract_repo_info_from_url(app.repo_url)
+            github = GithubAPI(token, github_org=org)
+            public_key = github.get_repo_env_public_key(repo, env_name)
+        except Exception as error:
+            return f"GitHub access check failed ({type(error).__name__}: {error}); not rotated."
+
+        try:
+            client = auth0.clients.rotate_secret(id=client_id)
+        except Exception as error:
+            return (
+                f"Auth0 rotation failed ({type(error).__name__}: {error}); outcome may be unknown. "
+                "Check the client and synchronize its GitHub secret."
+            )
+
+        if not client.client_secret:
+            return (
+                "Auth0 rotated but returned no secret. "
+                "Rotate the client again and synchronize its GitHub secret."
+            )
+
+        try:
+            github.create_or_update_repo_env_secret(
+                repo,
+                env_name,
+                AppManager.AUTH0_CLIENT_SECRET,
+                client.client_secret,
+                public_key=public_key,
+            )
+        except Exception as error:
+            status = getattr(getattr(error, "response", None), "status_code", None)
+            detail = f"{type(error).__name__}, HTTP {status}" if status else type(error).__name__
+            return (
+                f"Auth0 rotated, but GitHub update failed ({detail}). Fix access and rerun "
+                "for this client to rotate and synchronize its secret."
+            )
+
+        return None
