@@ -450,6 +450,10 @@ To override the above for whatever reason (maybe you don't have a ticket number 
 
 ### Rotating app login secrets
 
+In Django admin, select apps in the Apps list and choose **Rotate selected apps'
+Auth0 secrets**. The action uses the signed-in administrator's GitHub token and
+reports successes and failures.
+
 Run the management command in the deployed Control Panel pod with your Control Panel
 username. It uses that user's GitHub token and processes every app unless app names
 are specified:
@@ -470,4 +474,5 @@ python manage.py rotate_app_secrets --username YOUR_USERNAME --client-ids "CLIEN
 ```
 
 When combined with `--apps`, client IDs must belong to the selected apps. Shared clients
-still require manual handling. Coordinate any deployment needed to apply updated secrets.
+still require manual handling. Neither the command nor the admin action deploys the
+updated secrets. Coordinate deployment; authentication may fail until it completes.
