@@ -463,5 +463,11 @@ and permission to update its environment secrets. The command checks access befo
 rotation, but that cannot guarantee the subsequent write will succeed. It reports
 failures requiring manual intervention and skips clients shared by multiple app
 environments. If a GitHub update fails after rotation, fix access and rerun the command
-for the affected app. This also rotates its other configured environments again.
-Coordinate any deployment needed to apply the updated secret.
+with the failed client IDs to avoid rotating other clients again:
+
+```sh
+python manage.py rotate_app_secrets --username YOUR_USERNAME --client-ids "CLIENT_ID_1,CLIENT_ID_2"
+```
+
+When combined with `--apps`, client IDs must belong to the selected apps. Shared clients
+still require manual handling. Coordinate any deployment needed to apply updated secrets.
