@@ -1,8 +1,9 @@
 # Standard library
 import csv
 from datetime import datetime
-from io import StringIO
+from io import BytesIO, StringIO
 from unittest.mock import Mock, patch
+from zipfile import ZipFile
 
 # Third-party
 import pytest
@@ -12,9 +13,9 @@ from django.utils import timezone
 from model_bakery import baker
 
 # First-party/Local
-from controlpanel.api.admin import ToolDeploymentAdmin, UserAdmin, export_as_csv
+from controlpanel.api.admin import AppAdmin, ToolDeploymentAdmin, UserAdmin, export_as_csv
 from controlpanel.api.helm import get_chart_reference
-from controlpanel.api.models import Tool, ToolDeployment, User
+from controlpanel.api.models import App, Tool, ToolDeployment, User
 
 
 @pytest.mark.django_db
@@ -271,6 +272,13 @@ class TestToolDeploymentAdminExportAction:
 class TestAdminIntegration:
     """Integration tests for admin actions."""
 
+    def test_app_admin_has_customer_export_action(self):
+        site = AdminSite()
+        admin = AppAdmin(App, site)
+
+        assert "export_app_customers" in admin.actions
+        assert hasattr(admin, "export_app_customers")
+
     def test_user_admin_has_export_action(self):
         """Test that UserAdmin includes the export action."""
         site = AdminSite()
@@ -333,6 +341,85 @@ class TestAdminIntegration:
         assert "testuser" in content
         assert "rstudio" in content
         assert "latest" in content
+
+
+@pytest.mark.django_db
+class TestAppAdminCustomerExport:
+    def setup_method(self):
+        self.site = AdminSite()
+        self.admin = AppAdmin(App, self.site)
+        self.request = HttpRequest()
+        self.request.user = baker.make(User, is_superuser=True)
+
+    def test_exports_customers_for_each_configured_environment(self):
+        app = baker.make(
+            App,
+            name="Example app",
+            app_conf={
+                App.KEY_WORD_FOR_AUTH_SETTINGS: {
+                    "dev": {"group_id": "dev-group"},
+                    "prod": {"group_id": "prod-group"},
+                    "unconfigured": {"client_id": "client-without-group"},
+                }
+            },
+        )
+        second_app = baker.make(
+            App,
+            name="Second app",
+            app_conf={App.KEY_WORD_FOR_AUTH_SETTINGS: {"stage": {"group_id": "stage-group"}}},
+        )
+        queryset = App.objects.filter(pk__in=[app.pk, second_app.pk])
+
+        with patch.object(
+            App,
+            "customers",
+            autospec=True,
+            side_effect=[
+                [{"email": "dev@example.com"}],
+                [{"email": "prod@example.com"}],
+                [{"email": "stage@example.com"}],
+            ],
+        ) as get_customers:
+            response = self.admin.export_app_customers(self.request, queryset)
+
+        assert get_customers.call_count == 3
+        assert [call.args[1] for call in get_customers.call_args_list] == ["dev", "prod", "stage"]
+        assert response["Content-Type"] == "application/zip"
+        assert "app_customers_" in response["Content-Disposition"]
+        with ZipFile(BytesIO(response.content)) as archive:
+            assert set(archive.namelist()) == {
+                f"{app.slug}_customers.csv",
+                f"{second_app.slug}_customers.csv",
+            }
+            app_rows = list(
+                csv.DictReader(StringIO(archive.read(f"{app.slug}_customers.csv").decode("utf-8")))
+            )
+            second_app_rows = list(
+                csv.DictReader(
+                    StringIO(archive.read(f"{second_app.slug}_customers.csv").decode("utf-8"))
+                )
+            )
+        assert app_rows == [
+            {"App": "Example app", "Environment": "dev", "Email": "dev@example.com"},
+            {"App": "Example app", "Environment": "prod", "Email": "prod@example.com"},
+        ]
+        assert second_app_rows == [
+            {"App": "Second app", "Environment": "stage", "Email": "stage@example.com"}
+        ]
+
+    def test_empty_customer_export_includes_headers(self):
+        app = baker.make(
+            App,
+            app_conf={App.KEY_WORD_FOR_AUTH_SETTINGS: {"dev": {"group_id": "dev-group"}}},
+        )
+        queryset = App.objects.filter(pk=app.pk)
+
+        with patch.object(App, "customers", return_value=[]):
+            response = self.admin.export_app_customers(self.request, queryset)
+
+        with ZipFile(BytesIO(response.content)) as archive:
+            csv_content = archive.read(f"{app.slug}_customers.csv").decode("utf-8")
+        assert csv_content.splitlines() == ["App,Environment,Email"]
 
 
 @pytest.mark.django_db
