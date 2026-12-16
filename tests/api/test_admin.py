@@ -1,8 +1,9 @@
 # Standard library
 import csv
 from datetime import datetime
-from io import StringIO
+from io import BytesIO, StringIO
 from unittest.mock import Mock, patch
+from zipfile import ZipFile
 
 # Third-party
 import pytest
@@ -362,7 +363,12 @@ class TestAppAdminCustomerExport:
                 }
             },
         )
-        queryset = App.objects.filter(pk=app.pk)
+        second_app = baker.make(
+            App,
+            name="Second app",
+            app_conf={App.KEY_WORD_FOR_AUTH_SETTINGS: {"stage": {"group_id": "stage-group"}}},
+        )
+        queryset = App.objects.filter(pk__in=[app.pk, second_app.pk])
 
         with patch.object(
             App,
@@ -371,19 +377,35 @@ class TestAppAdminCustomerExport:
             side_effect=[
                 [{"email": "dev@example.com"}],
                 [{"email": "prod@example.com"}],
+                [{"email": "stage@example.com"}],
             ],
         ) as get_customers:
             response = self.admin.export_app_customers(self.request, queryset)
 
-        assert get_customers.call_count == 2
-        assert [call.args[1] for call in get_customers.call_args_list] == ["dev", "prod"]
-        rows = list(csv.DictReader(StringIO(response.content.decode("utf-8"))))
-        assert rows == [
+        assert get_customers.call_count == 3
+        assert [call.args[1] for call in get_customers.call_args_list] == ["dev", "prod", "stage"]
+        assert response["Content-Type"] == "application/zip"
+        assert "app_customers_" in response["Content-Disposition"]
+        with ZipFile(BytesIO(response.content)) as archive:
+            assert set(archive.namelist()) == {
+                f"{app.slug}_customers.csv",
+                f"{second_app.slug}_customers.csv",
+            }
+            app_rows = list(
+                csv.DictReader(StringIO(archive.read(f"{app.slug}_customers.csv").decode("utf-8")))
+            )
+            second_app_rows = list(
+                csv.DictReader(
+                    StringIO(archive.read(f"{second_app.slug}_customers.csv").decode("utf-8"))
+                )
+            )
+        assert app_rows == [
             {"App": "Example app", "Environment": "dev", "Email": "dev@example.com"},
             {"App": "Example app", "Environment": "prod", "Email": "prod@example.com"},
         ]
-        assert response["Content-Type"] == "text/csv"
-        assert "app_customers_" in response["Content-Disposition"]
+        assert second_app_rows == [
+            {"App": "Second app", "Environment": "stage", "Email": "stage@example.com"}
+        ]
 
     def test_empty_customer_export_includes_headers(self):
         app = baker.make(
@@ -395,7 +417,9 @@ class TestAppAdminCustomerExport:
         with patch.object(App, "customers", return_value=[]):
             response = self.admin.export_app_customers(self.request, queryset)
 
-        assert response.content.decode("utf-8").splitlines() == ["App,Environment,Email"]
+        with ZipFile(BytesIO(response.content)) as archive:
+            csv_content = archive.read(f"{app.slug}_customers.csv").decode("utf-8")
+        assert csv_content.splitlines() == ["App,Environment,Email"]
 
 
 @pytest.mark.django_db

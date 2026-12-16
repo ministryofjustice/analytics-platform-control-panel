@@ -1,6 +1,7 @@
 # Standard library
 import csv
-from io import StringIO
+from io import BytesIO, StringIO
+from zipfile import ZIP_DEFLATED, ZipFile
 
 # Third-party
 from django.conf import settings
@@ -52,16 +53,19 @@ def make_migration_pending(modeladmin, request, queryset):
 make_migration_pending.short_description = "Mark selected users as pending migration"
 
 
-def export_as_csv(filename, row_data, fieldnames=None):
+def export_as_csv(filename, row_data):
     """Helper function to export data as CSV and return in HttpResponse."""
     response = HttpResponse(content_type="text/csv")
     timestamp = timezone.now().strftime("%Y-%m-%d_%H-%M-%S")
     filename = f"{filename}_{timestamp}.csv"
     response["Content-Disposition"] = f"attachment; filename={filename}"
 
-    if fieldnames is None:
-        fieldnames = row_data[0].keys() if row_data else []
-    writer = csv.DictWriter(response, fieldnames=fieldnames)
+    if not row_data:
+        writer = csv.DictWriter(response, fieldnames=[])
+        writer.writeheader()
+        return response
+
+    writer = csv.DictWriter(response, fieldnames=row_data[0].keys())
     writer.writeheader()
     writer.writerows(row_data)
     return response
@@ -92,27 +96,32 @@ class AppAdmin(admin.ModelAdmin):
             user_app.user.justice_email for user_app in obj.userapps.all() if user_app.is_admin
         )
 
-    @admin.action(description="Export selected apps' customers as CSV")
+    @admin.action(description="Export selected apps' customers as ZIP (one CSV per app)")
     def export_app_customers(self, request, queryset):
-        row_data = []
-        for app in queryset:
-            for env_name, auth_settings in (app.auth_settings or {}).items():
-                if not auth_settings.get("group_id"):
-                    continue
-                row_data.extend(
-                    {
-                        "App": app.name,
-                        "Environment": env_name,
-                        "Email": customer["email"],
-                    }
-                    for customer in app.customers(env_name)
-                )
+        fieldnames = ["App", "Environment", "Email"]
+        archive_buffer = BytesIO()
+        with ZipFile(archive_buffer, "w", compression=ZIP_DEFLATED) as archive:
+            for app in queryset:
+                csv_buffer = StringIO()
+                writer = csv.DictWriter(csv_buffer, fieldnames=fieldnames)
+                writer.writeheader()
+                for env_name, auth_settings in (app.auth_settings or {}).items():
+                    if not auth_settings.get("group_id"):
+                        continue
+                    writer.writerows(
+                        {
+                            "App": app.name,
+                            "Environment": env_name,
+                            "Email": customer["email"],
+                        }
+                        for customer in app.customers(env_name)
+                    )
+                archive.writestr(f"{app.slug}_customers.csv", csv_buffer.getvalue())
 
-        return export_as_csv(
-            filename="app_customers",
-            row_data=row_data,
-            fieldnames=["App", "Environment", "Email"],
-        )
+        timestamp = timezone.now().strftime("%Y-%m-%d_%H-%M-%S")
+        response = HttpResponse(archive_buffer.getvalue(), content_type="application/zip")
+        response["Content-Disposition"] = f"attachment; filename=app_customers_{timestamp}.zip"
+        return response
 
     @admin.action(description="Rotate selected apps' Auth0 secrets")
     def rotate_app_secrets(self, request, queryset):
