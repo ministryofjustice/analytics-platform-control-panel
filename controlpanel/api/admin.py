@@ -52,20 +52,16 @@ def make_migration_pending(modeladmin, request, queryset):
 make_migration_pending.short_description = "Mark selected users as pending migration"
 
 
-def export_as_csv(filename, row_data):
+def export_as_csv(filename, row_data, fieldnames=None):
     """Helper function to export data as CSV and return in HttpResponse."""
     response = HttpResponse(content_type="text/csv")
     timestamp = timezone.now().strftime("%Y-%m-%d_%H-%M-%S")
     filename = f"{filename}_{timestamp}.csv"
     response["Content-Disposition"] = f"attachment; filename={filename}"
 
-    # Handle empty data case
-    if not row_data:
-        writer = csv.DictWriter(response, fieldnames=[])
-        writer.writeheader()
-        return response
-
-    writer = csv.DictWriter(response, fieldnames=row_data[0].keys())
+    if fieldnames is None:
+        fieldnames = row_data[0].keys() if row_data else []
+    writer = csv.DictWriter(response, fieldnames=fieldnames)
     writer.writeheader()
     writer.writerows(row_data)
     return response
@@ -85,7 +81,7 @@ class AppAdmin(admin.ModelAdmin):
         "slug",
     )
     readonly_fields = ("admin_emails",)
-    actions = ("rotate_app_secrets",)
+    actions = ("rotate_app_secrets", "export_app_customers")
 
     def get_queryset(self, request):
         return super().get_queryset(request).prefetch_related("userapps__user")
@@ -94,6 +90,28 @@ class AppAdmin(admin.ModelAdmin):
     def admin_emails(self, obj):
         return ", ".join(
             user_app.user.justice_email for user_app in obj.userapps.all() if user_app.is_admin
+        )
+
+    @admin.action(description="Export selected apps' customers as CSV")
+    def export_app_customers(self, request, queryset):
+        row_data = []
+        for app in queryset:
+            for env_name, auth_settings in (app.auth_settings or {}).items():
+                if not auth_settings.get("group_id"):
+                    continue
+                row_data.extend(
+                    {
+                        "App": app.name,
+                        "Environment": env_name,
+                        "Email": customer["email"],
+                    }
+                    for customer in app.customers(env_name)
+                )
+
+        return export_as_csv(
+            filename="app_customers",
+            row_data=row_data,
+            fieldnames=["App", "Environment", "Email"],
         )
 
     @admin.action(description="Rotate selected apps' Auth0 secrets")

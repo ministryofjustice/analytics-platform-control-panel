@@ -12,9 +12,9 @@ from django.utils import timezone
 from model_bakery import baker
 
 # First-party/Local
-from controlpanel.api.admin import ToolDeploymentAdmin, UserAdmin, export_as_csv
+from controlpanel.api.admin import AppAdmin, ToolDeploymentAdmin, UserAdmin, export_as_csv
 from controlpanel.api.helm import get_chart_reference
-from controlpanel.api.models import Tool, ToolDeployment, User
+from controlpanel.api.models import App, Tool, ToolDeployment, User
 
 
 @pytest.mark.django_db
@@ -271,6 +271,13 @@ class TestToolDeploymentAdminExportAction:
 class TestAdminIntegration:
     """Integration tests for admin actions."""
 
+    def test_app_admin_has_customer_export_action(self):
+        site = AdminSite()
+        admin = AppAdmin(App, site)
+
+        assert "export_app_customers" in admin.actions
+        assert hasattr(admin, "export_app_customers")
+
     def test_user_admin_has_export_action(self):
         """Test that UserAdmin includes the export action."""
         site = AdminSite()
@@ -333,6 +340,62 @@ class TestAdminIntegration:
         assert "testuser" in content
         assert "rstudio" in content
         assert "latest" in content
+
+
+@pytest.mark.django_db
+class TestAppAdminCustomerExport:
+    def setup_method(self):
+        self.site = AdminSite()
+        self.admin = AppAdmin(App, self.site)
+        self.request = HttpRequest()
+        self.request.user = baker.make(User, is_superuser=True)
+
+    def test_exports_customers_for_each_configured_environment(self):
+        app = baker.make(
+            App,
+            name="Example app",
+            app_conf={
+                App.KEY_WORD_FOR_AUTH_SETTINGS: {
+                    "dev": {"group_id": "dev-group"},
+                    "prod": {"group_id": "prod-group"},
+                    "unconfigured": {"client_id": "client-without-group"},
+                }
+            },
+        )
+        queryset = App.objects.filter(pk=app.pk)
+
+        with patch.object(
+            App,
+            "customers",
+            autospec=True,
+            side_effect=[
+                [{"email": "dev@example.com"}],
+                [{"email": "prod@example.com"}],
+            ],
+        ) as get_customers:
+            response = self.admin.export_app_customers(self.request, queryset)
+
+        assert get_customers.call_count == 2
+        assert [call.args[1] for call in get_customers.call_args_list] == ["dev", "prod"]
+        rows = list(csv.DictReader(StringIO(response.content.decode("utf-8"))))
+        assert rows == [
+            {"App": "Example app", "Environment": "dev", "Email": "dev@example.com"},
+            {"App": "Example app", "Environment": "prod", "Email": "prod@example.com"},
+        ]
+        assert response["Content-Type"] == "text/csv"
+        assert "app_customers_" in response["Content-Disposition"]
+
+    def test_empty_customer_export_includes_headers(self):
+        app = baker.make(
+            App,
+            app_conf={App.KEY_WORD_FOR_AUTH_SETTINGS: {"dev": {"group_id": "dev-group"}}},
+        )
+        queryset = App.objects.filter(pk=app.pk)
+
+        with patch.object(App, "customers", return_value=[]):
+            response = self.admin.export_app_customers(self.request, queryset)
+
+        assert response.content.decode("utf-8").splitlines() == ["App,Environment,Email"]
 
 
 @pytest.mark.django_db
